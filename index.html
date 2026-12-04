@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#153631"><link rel="manifest" href="./manifest.webmanifest"><link rel="stylesheet" href="./style.css">
+<meta name="theme-color" content="#153631"><link rel="manifest" href="./manifest.webmanifest"><link rel="stylesheet" href="./style.css?v=5">
 <title>マイノート</title>
 <header><div class="app-heading"><button id="sidebar-toggle" type="button" aria-label="フォルダ一覧を隠す" aria-controls="library" aria-expanded="true" title="フォルダ一覧を隠す"><span class="sidebar-symbol" aria-hidden="true"></span></button><h1>マイノート</h1></div><div><button id="stop" hidden disabled>⏹ 停止して保存</button> <button id="export">バックアップ</button> <button id="import">追加読込</button><input id="file" type="file" accept=".json" hidden></div></header>
 <p id="status" role="status"></p>
@@ -15,4 +15,4 @@
 <label>文字起こし<textarea id="transcript" rows="5"></textarea></label></div>
 <div id="digest" hidden><button id="copy">ChatGPT用の要約依頼文をコピー</button>
 <label>要約<textarea id="summary" rows="8"></textarea></label></div></section></main>
-<script src="./app.js" defer></script></html>
+<script src="./app.js?v=5" defer></script></html>
