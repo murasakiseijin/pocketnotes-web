@@ -1,0 +1,377 @@
+'use strict';
+const byId = id => document.getElementById(id);
+const show = message => { byId('status').textContent = message; };
+const paper = byId('paper');
+const ctx = paper.getContext('2d');
+let db, entries = [], folder = null, book = null, pageIndex = 0;
+let trashOpen = false;
+const expandedFolders = new Set();
+let stroke, pointer, recorder, pending = false;
+let audioURLs = [];
+const makePage = () => ({ text: '', strokes: [] });
+const newID = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+const page = () => book.pages[pageIndex];
+
+function save() {
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction('library', 'readwrite');
+    transaction.oncomplete = resolve;
+    transaction.onabort = () => reject(transaction.error);
+    transaction.objectStore('library').put(entries, 'entries');
+  });
+}
+function changed() {
+  save().catch(error => show('保存できませんでした。バックアップをお試しください。 ' + error.message));
+}
+function button(label, action) {
+  const element = document.createElement('button');
+  element.textContent = label;
+  element.onclick = action;
+  return element;
+}
+function renderLibrary() {
+  byId('shelf-title').textContent = trashOpen ? 'ゴミ箱' : 'ライブラリ';
+  byId('create').hidden = trashOpen;
+  byId('library-menu').hidden = trashOpen;
+  byId('exit-trash').hidden = !trashOpen;
+  byId('destination').textContent = '追加先：' + (folder?.name ?? '最上位');
+  const items = byId('items');
+  items.replaceChildren();
+  const children = new Map();
+  for (const item of entries) {
+    if (item.trashed) continue;
+    if (!children.has(item.parent)) children.set(item.parent, []);
+    children.get(item.parent).push(item);
+  }
+  const visible = trashOpen ? entries.filter(item => item.trashed && !hasTrashedAncestor(item))
+    : children.get(null) ?? [];
+  byId('empty').hidden = visible.length > 0;
+  byId('empty').textContent = trashOpen ? 'ゴミ箱は空です。' : 'フォルダやノートを追加できます。';
+  function appendRows(list, rows, depth) {
+    for (const item of rows) {
+    const row = document.createElement('li');
+    const line = document.createElement('div');
+    line.className = 'outline-row';
+    line.style.setProperty('--depth', Math.min(depth, 8));
+    const isFolder = item.type === 'folder';
+    const expanded = expandedFolders.has(item.id);
+    const title = button(item.name, () => {
+      if (isFolder) {
+        folder = item;
+        if (expanded) expandedFolders.delete(item.id);
+        else expandedFolders.add(item.id);
+      } else {
+        discardStroke(); book = item; pageIndex = 0; showPanel('ink'); renderBook();
+      }
+      renderLibrary();
+      document.getElementById('outline-' + item.id)?.focus();
+    });
+    title.id = 'outline-' + item.id;
+    title.className = 'outline-title';
+    if (isFolder && !trashOpen) title.setAttribute('aria-expanded', String(expanded));
+    if (!trashOpen && (isFolder ? folder === item : book === item)) title.setAttribute('aria-current', 'true');
+    title.disabled = trashOpen;
+    const action = button(trashOpen ? '元に戻す' : 'ゴミ箱へ', () => {
+      if (!trashOpen && !confirm('「' + item.name + '」' +
+        (item.type === 'folder' ? 'とその中身' : '') + 'をゴミ箱へ移しますか？')) return;
+      item.trashed = !trashOpen;
+      if (folder?.trashed || (folder && hasTrashedAncestor(folder))) folder = null;
+      if (book?.trashed || (book && hasTrashedAncestor(book))) {
+        discardStroke();
+        book = null;
+        byId('workspace').hidden = true;
+        byId('welcome').hidden = false;
+      }
+      changed();
+      renderLibrary();
+    });
+    action.className = 'outline-action';
+    action.setAttribute('aria-label', item.name + 'を' + (trashOpen ? '元に戻す' : 'ゴミ箱へ移す'));
+    line.append(title, action);
+    row.append(line);
+    list.append(row);
+    if (!trashOpen && isFolder && expanded && children.has(item.id)) {
+      const nested = document.createElement('ul');
+      row.append(nested);
+      appendRows(nested, children.get(item.id), depth + 1);
+    }
+    }
+  }
+  appendRows(items, visible, 0);
+}
+function hasTrashedAncestor(item) {
+  for (let parent = entries.find(entry => entry.id === item.parent); parent;
+    parent = entries.find(entry => entry.id === parent.parent)) {
+    if (parent.trashed) return true;
+  }
+  return false;
+}
+byId('root').onclick = () => {
+  folder = null;
+  byId('library-menu').open = false;
+  renderLibrary();
+};
+byId('trash').onclick = () => {
+  trashOpen = true;
+  byId('library-menu').open = false;
+  renderLibrary();
+};
+byId('exit-trash').onclick = () => { trashOpen = false; renderLibrary(); };
+byId('back').onclick = () => {
+  discardStroke();
+  book = null;
+  byId('workspace').hidden = true;
+  byId('welcome').hidden = false;
+  renderLibrary();
+};
+function showPanel(panel) {
+  discardStroke();
+  for (const control of document.querySelectorAll('[data-panel]')) {
+    const selected = control.dataset.panel === panel;
+    control.setAttribute('aria-pressed', String(selected));
+    byId(control.dataset.panel).hidden = !selected;
+  }
+  if (panel === 'ink' && book) redraw();
+}
+for (const control of document.querySelectorAll('[data-panel]')) {
+  control.onclick = () => showPanel(control.dataset.panel);
+}
+function draw(line) {
+  const [first, ...rest] = line.points;
+  if (!first) return;
+  ctx.strokeStyle = ctx.fillStyle = line.color;
+  ctx.lineWidth = line.width;
+  ctx.lineCap = ctx.lineJoin = 'round';
+  if (!rest.length) {
+    ctx.beginPath(); ctx.arc(first.x, first.y, line.width / 2, 0, Math.PI * 2); ctx.fill();
+    return;
+  }
+  ctx.beginPath(); ctx.moveTo(first.x, first.y);
+  for (const point of rest) ctx.lineTo(point.x, point.y);
+  ctx.stroke();
+}
+function redraw() {
+  ctx.clearRect(0, 0, paper.width, paper.height);
+  for (const line of page().strokes) draw(line);
+  if (stroke) draw(stroke);
+}
+function renderPage() {
+  byId('page').textContent = (pageIndex + 1) + ' / ' + book.pages.length;
+  byId('prev').disabled = pageIndex === 0;
+  byId('next').disabled = pageIndex === book.pages.length - 1;
+  byId('body').value = page().text;
+  redraw();
+}
+function renderAudio() {
+  const list = byId('audio');
+  list.replaceChildren();
+  audioURLs.forEach(url => URL.revokeObjectURL(url));
+  audioURLs = [];
+  for (const item of book.recordings) {
+    const row = document.createElement('div');
+    const player = document.createElement('audio');
+    const link = document.createElement('a');
+    const url = URL.createObjectURL(item.blob);
+    audioURLs.push(url);
+    player.src = link.href = url;
+    player.controls = true;
+    player.preload = 'none';
+    link.download = 'recording-' + item.time + (item.blob.type.includes('mp4') ? '.m4a' : item.blob.type.includes('ogg') ? '.ogg' : '.webm');
+    link.textContent = new Date(item.time).toLocaleString('ja-JP') + ' の録音を書き出す';
+    row.append(player, link);
+    list.append(row);
+  }
+}
+function renderBook() {
+  byId('welcome').hidden = true;
+  byId('workspace').hidden = false;
+  byId('title').textContent = book.name;
+  byId('transcript').value = book.transcript;
+  byId('summary').value = book.summary;
+  renderPage();
+  renderAudio();
+}
+function discardStroke() {
+  if (pointer !== undefined && paper.hasPointerCapture(pointer)) paper.releasePointerCapture(pointer);
+  pointer = stroke = undefined;
+}
+function point(event, bounds) {
+  return { x: (event.clientX - bounds.left) * paper.width / bounds.width,
+    y: (event.clientY - bounds.top) * paper.height / bounds.height };
+}
+paper.onpointerdown = event => {
+  if (!book || event.pointerType !== 'pen' || event.button !== 0 || stroke) return;
+  pointer = event.pointerId;
+  paper.setPointerCapture(pointer);
+  stroke = { color: byId('color').value, width: Number(byId('width').value), points: [point(event, paper.getBoundingClientRect())] };
+  redraw();
+};
+paper.onpointermove = event => {
+  if (!stroke || event.pointerId !== pointer) return;
+  const bounds = paper.getBoundingClientRect();
+  const samples = event.getCoalescedEvents?.();
+  for (const sample of samples?.length ? samples : [event]) stroke.points.push(point(sample, bounds));
+  redraw();
+};
+paper.onpointerup = event => {
+  if (!stroke || event.pointerId !== pointer) return;
+  page().strokes.push(stroke);
+  discardStroke(); redraw(); changed();
+};
+paper.onpointercancel = paper.onlostpointercapture = event => {
+  if (stroke && event.pointerId === pointer) { discardStroke(); redraw(); }
+};
+byId('create').onsubmit = event => {
+  event.preventDefault();
+  if (!db || trashOpen) return;
+  const name = byId('name').value.trim();
+  if (!name) return;
+  const type = event.submitter?.value ?? 'book';
+  const entry = { id: newID(), type, name, parent: folder?.id ?? null };
+  if (type === 'book') Object.assign(entry, { pages: [makePage()], recordings: [], transcript: '', summary: '' });
+  entries.push(entry);
+  if (folder) expandedFolders.add(folder.id);
+  byId('name').value = '';
+  if (type === 'book') { discardStroke(); book = entry; pageIndex = 0; showPanel('ink'); renderBook(); }
+  renderLibrary();
+  changed();
+};
+byId('prev').onclick = () => { discardStroke(); pageIndex--; renderPage(); };
+byId('next').onclick = () => { discardStroke(); pageIndex++; renderPage(); };
+byId('add').onclick = () => { discardStroke(); book.pages.push(makePage()); pageIndex = book.pages.length - 1; renderPage(); changed(); };
+byId('undo').onclick = () => { discardStroke(); page().strokes.pop(); redraw(); changed(); };
+byId('body').oninput = event => { page().text = event.target.value; changed(); };
+for (const key of ['transcript', 'summary']) byId(key).oninput = event => { book[key] = event.target.value; changed(); };
+byId('copy').onclick = async () => {
+  if (!book.transcript.trim()) return show('文字起こしを入力してください。');
+  try {
+    await navigator.clipboard.writeText('次の文字起こしを要点・決定事項・やることに分けて日本語で要約してください。不明な点は補わないでください。\n\n' + book.transcript);
+    show('要約依頼文をコピーしました。');
+  } catch { show('コピーできませんでした。文字起こし欄から手動でコピーしてください。'); }
+};
+byId('record').onclick = async () => {
+  if (pending || recorder) return;
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return show('録音にはHTTPSと対応ブラウザが必要です。');
+  const target = book;
+  const chunks = [];
+  let stream, failed = false;
+  pending = true;
+  byId('record').disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const current = new MediaRecorder(stream);
+    current.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+    current.onerror = () => { failed = true; show('録音中にエラーが発生しました。'); };
+    current.onstop = async () => {
+      stream.getTracks().forEach(track => track.stop());
+      try {
+        if (failed || !chunks.length) return show('録音を保存できませんでした。');
+        target.recordings.push({ time: Date.now(), blob: new Blob(chunks, { type: current.mimeType || chunks[0].type }) });
+        if (target === book) renderAudio();
+        await save();
+        show('「' + target.name + '」に録音を保存しました。');
+      } catch { show('録音を端末に保存できませんでした。録音の書き出しをお試しください。'); }
+      finally {
+        recorder = null;
+        byId('record').disabled = false;
+        byId('stop').disabled = true;
+        byId('stop').hidden = true;
+      }
+    };
+    current.start(1000);
+    recorder = current;
+    byId('stop').hidden = false;
+    byId('stop').disabled = false;
+    show('「' + target.name + '」に録音中です。アプリを開いたままにしてください。');
+  } catch (error) {
+    stream?.getTracks().forEach(track => track.stop());
+    byId('record').disabled = false;
+    show('録音を開始できませんでした。 ' + error.message);
+  } finally { pending = false; }
+};
+byId('stop').onclick = () => {
+  if (recorder?.state === 'recording') { byId('stop').disabled = true; recorder.stop(); }
+};
+const blobData = blob => new Promise((resolve, reject) => {
+  const reader = new FileReader();
+  reader.onload = () => resolve(reader.result.split(',')[1]);
+  reader.onerror = () => reject(reader.error);
+  reader.readAsDataURL(blob);
+});
+byId('export').onclick = async () => {
+  if (!db || pending || recorder) return show('録音を停止し、保存が終わってから書き出してください。');
+  try {
+    const snapshot = structuredClone(entries);
+    for (const item of snapshot.filter(item => item.type === 'book')) {
+      item.recordings = await Promise.all(item.recordings.map(async ({ time, blob }) => ({ time, mime: blob.type, data: await blobData(blob) })));
+    }
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ version: 1, entries: snapshot })], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url; link.download = 'pocketnotes-backup.json';
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (error) { show('バックアップを書き出せませんでした。 ' + error.message); }
+};
+function restore(data) {
+  if (data.version !== 1 || !Array.isArray(data.entries)) throw new Error('対応していない形式です。');
+  const items = new Map();
+  for (const item of data.entries) {
+    if (!item || typeof item.id !== 'string' || items.has(item.id) || typeof item.name !== 'string' ||
+        !['folder', 'book'].includes(item.type)) throw new Error('ノートの形式が不正です。');
+    items.set(item.id, item);
+  }
+  const ids = new Map([...items.keys()].map(id => [id, newID()]));
+  return [...items.values()].map(item => {
+    const visited = new Set([item.id]);
+    for (let parent = item.parent; parent !== null; parent = items.get(parent).parent) {
+      if (visited.has(parent) || items.get(parent)?.type !== 'folder') throw new Error('フォルダ階層が不正です。');
+      visited.add(parent);
+    }
+    const result = { id: ids.get(item.id), type: item.type, name: item.name, parent: ids.get(item.parent) ?? null, trashed: item.trashed === true };
+    if (item.type === 'folder') return result;
+    if (!Array.isArray(item.pages) || !item.pages.length || !Array.isArray(item.recordings) ||
+        typeof item.transcript !== 'string' || typeof item.summary !== 'string') throw new Error('ページの形式が不正です。');
+    const pages = item.pages.map(({ text, strokes }) => {
+      if (typeof text !== 'string' || !Array.isArray(strokes) || strokes.some(line =>
+        !line || !/^#[\da-f]{6}$/i.test(line.color) || !Number.isFinite(line.width) || line.width < 1 || line.width > 12 ||
+        !Array.isArray(line.points) || line.points.some(p => !Number.isFinite(p?.x) || !Number.isFinite(p?.y)))) throw new Error('筆跡の形式が不正です。');
+      return { text, strokes };
+    });
+    const recordings = item.recordings.map(({ time, mime, data }) => {
+      if (!Number.isFinite(time) || typeof mime !== 'string' || typeof data !== 'string') throw new Error('録音の形式が不正です。');
+      return { time, blob: new Blob([Uint8Array.from(atob(data), character => character.charCodeAt(0))], { type: mime }) };
+    });
+    return { ...result, pages, recordings, transcript: item.transcript, summary: item.summary };
+  });
+}
+byId('import').onclick = () => { if (db) byId('file').click(); };
+byId('file').onchange = async event => {
+  const [file] = event.target.files;
+  event.target.value = '';
+  if (!file) return;
+  try {
+    const additions = restore(JSON.parse(await file.text()));
+    entries.push(...additions);
+    try { await save(); }
+    catch (error) {
+      const ids = new Set(additions.map(item => item.id));
+      entries = entries.filter(item => !ids.has(item.id));
+      changed();
+      throw error;
+    }
+    renderLibrary();
+    show(additions.length + '件を追加しました。');
+  } catch (error) { show('読み込めませんでした。 ' + error.message); }
+};
+const request = indexedDB.open('pocketnotes-web', 1);
+request.onupgradeneeded = () => request.result.createObjectStore('library');
+request.onerror = () => show('端末の保存領域を開けませんでした。');
+request.onsuccess = () => {
+  const database = request.result;
+  const read = database.transaction('library').objectStore('library').get('entries');
+  read.onsuccess = () => { entries = read.result ?? []; db = database; renderLibrary(); };
+  read.onerror = () => show('保存済みのノートを読み込めませんでした。');
+};
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(() => show('オフライン起動の準備ができませんでした。'));
+}
