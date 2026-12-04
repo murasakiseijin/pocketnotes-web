@@ -2,10 +2,10 @@
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#153631"><link rel="manifest" href="./manifest.webmanifest"><link rel="stylesheet" href="./style.css">
 <title>マイノート</title>
-<header><h1>マイノート</h1><div><button id="stop" hidden disabled>⏹ 停止して保存</button> <button id="export">バックアップ</button> <button id="import">追加読込</button><input id="file" type="file" accept=".json" hidden></div></header>
+<header><div class="app-heading"><button id="sidebar-toggle" type="button" aria-label="フォルダ一覧を隠す" aria-controls="library" aria-expanded="true" title="フォルダ一覧を隠す"><span class="sidebar-symbol" aria-hidden="true"></span></button><h1>マイノート</h1></div><div><button id="stop" hidden disabled>⏹ 停止して保存</button> <button id="export">バックアップ</button> <button id="import">追加読込</button><input id="file" type="file" accept=".json" hidden></div></header>
 <p id="status" role="status"></p>
 <main><aside id="library"><div class="section-head"><h2 id="shelf-title">ライブラリ</h2><details id="library-menu"><summary aria-label="ライブラリの操作">︙</summary><button id="root">追加先を最上位にする</button><button id="trash">ゴミ箱を開く</button></details><button id="exit-trash" hidden>一覧に戻る</button></div><form id="create"><div id="destination"></div><input id="name" aria-label="名前" placeholder="名前" required maxlength="100"><button value="folder">＋ フォルダ</button><button value="book">＋ ノート</button></form><p id="empty" hidden></p><ul id="items"></ul></aside>
-<section id="welcome"><p>左の一覧からノートを選んでください。</p></section>
+<section id="welcome"><p>フォルダ一覧からノートを選んでください。</p></section>
 <section id="workspace" hidden><div class="section-head"><button id="back">ノートを閉じる</button><h2 id="title"></h2></div><div class="tools"><button id="prev">前のページ</button><span id="page"></span><button id="next">次のページ</button><button id="add">＋ ページ</button></div>
 <nav class="editor-modes" aria-label="編集画面"><button data-panel="ink" aria-pressed="true">手書き</button><button data-panel="typed" aria-pressed="false">文字入力</button><button data-panel="sound" aria-pressed="false">録音・文字起こし</button><button data-panel="digest" aria-pressed="false">要約</button></nav>
 <div id="ink"><div class="tools ink-tools"><label>ペン色 <input id="color" type="color" value="#183d54"></label><label>太さ <input id="width" type="range" min="1" max="12" value="3"></label><button id="undo">最後の線を取り消す</button></div>

@@ -45,3 +45,11 @@ main { display: grid; grid-template-columns: minmax(220px, 290px) minmax(0, 1fr)
 #library-menu[open] { display: grid; gap: .3rem; justify-items: end; }
 #library-menu button { font-size: .85rem; }
 #destination { width: 100%; color: #536278; font-size: .85rem; overflow-wrap: anywhere; }
+.app-heading { display: flex; gap: .6rem; align-items: center; }
+#sidebar-toggle { display: grid; place-items: center; width: 44px; min-height: 44px; padding: 0; background: transparent; color: #f7cf79; border-color: transparent; }
+#sidebar-toggle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.sidebar-symbol { display: block; width: 22px; height: 16px; border: 2px solid currentColor; border-radius: 4px; }
+.sidebar-symbol::before { content: ''; display: block; width: 6px; height: 100%; border-inline-end: 2px solid currentColor; }
+#sidebar-toggle[aria-expanded=true] .sidebar-symbol::before { background: #f7cf7950; }
+main:has(#library[hidden]) { grid-template-columns: minmax(0, 1fr); max-width: none; }
+main:has(#library[hidden]) #paper { max-width: 1100px; }

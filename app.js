@@ -12,6 +12,16 @@ const makePage = () => ({ text: '', strokes: [] });
 const newID = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const page = () => book.pages[pageIndex];
 
+function setSidebar(open) {
+  const toggle = byId('sidebar-toggle');
+  const label = open ? 'フォルダ一覧を隠す' : 'フォルダ一覧を表示';
+  byId('library').hidden = !open;
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.setAttribute('aria-label', label);
+  toggle.title = label;
+}
+byId('sidebar-toggle').onclick = () => setSidebar(byId('library').hidden);
+
 function save() {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction('library', 'readwrite');
@@ -64,7 +74,8 @@ function renderLibrary() {
         discardStroke(); book = item; pageIndex = 0; showPanel('ink'); renderBook();
       }
       renderLibrary();
-      document.getElementById('outline-' + item.id)?.focus();
+      if (isFolder) document.getElementById('outline-' + item.id)?.focus();
+      else byId('sidebar-toggle').focus();
     });
     title.id = 'outline-' + item.id;
     title.className = 'outline-title';
@@ -122,6 +133,7 @@ byId('back').onclick = () => {
   book = null;
   byId('workspace').hidden = true;
   byId('welcome').hidden = false;
+  setSidebar(true);
   renderLibrary();
 };
 function showPanel(panel) {
@@ -183,6 +195,7 @@ function renderAudio() {
   }
 }
 function renderBook() {
+  setSidebar(false);
   byId('welcome').hidden = true;
   byId('workspace').hidden = false;
   byId('title').textContent = book.name;
