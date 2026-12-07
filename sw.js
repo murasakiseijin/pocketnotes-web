@@ -1,5 +1,5 @@
-const cacheName = 'pocketnotes-web-v10';
-const assets = ['./','./index.html','./style.css?v=10','./app.js?v=10','./manifest.webmanifest','./icon.svg'];
+const cacheName = 'pocketnotes-web-v11';
+const assets = ['./','./index.html','./style.css?v=11','./app.js?v=11','./manifest.webmanifest','./icon.svg'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)));
 });

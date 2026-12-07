@@ -30,8 +30,49 @@ document.addEventListener('keydown', event => {
 
 function syncEditorActions() {
   byId('add').hidden = !book;
+  byId('page-list-toggle').hidden = !book;
+  if (!book) setPageList(false);
   byId('palette-toggle').hidden = !book || byId('ink').hidden;
   if (byId('palette-toggle').hidden) setPalette(false);
+}
+function setPageList(open) {
+  byId('page-list').hidden = !open;
+  byId('page-list-toggle').setAttribute('aria-expanded', String(open));
+  if (open) { setPalette(false); renderPageList(); }
+}
+byId('page-list-toggle').onclick = () => setPageList(byId('page-list').hidden);
+byId('close-page-list').onclick = () => {
+  setPageList(false);
+  byId('page-list-toggle').focus();
+};
+function renderPageList() {
+  const list = byId('page-items');
+  list.replaceChildren();
+  book.pages.forEach((_, index) => {
+    const row = document.createElement('li');
+    const label = 'ページ ' + (index + 1);
+    const jump = button(label, () => {
+      setPageList(false);
+      if (byId('ink').hidden && byId('typed').hidden) showPanel('ink');
+      goToPage(index);
+      byId('page-list-toggle').focus({preventScroll:true});
+    });
+    if (index === pageIndex) jump.setAttribute('aria-current', 'page');
+    const remove = button('削除', () => {
+      if (book.pages.length <= 1 || !confirm(label + 'を削除しますか？ この操作は取り消せません。')) return;
+      discardStroke();
+      book.pages.splice(index, 1);
+      const next = Math.min(pageIndex - (index < pageIndex ? 1 : 0), book.pages.length - 1);
+      rebuildSheets();
+      goToPage(next);
+      changed();
+      show(label + 'を削除しました。');
+    });
+    remove.disabled = book.pages.length <= 1;
+    remove.setAttribute('aria-label', label + 'を削除');
+    row.append(jump, remove);
+    list.append(row);
+  });
 }
 const newID = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const page = () => book.pages[pageIndex];
@@ -228,9 +269,9 @@ function redraw(index = pageIndex) {
 }
 function renderPage() {
   byId('page').textContent = (pageIndex + 1) + ' / ' + book.pages.length;
-  byId('prev').disabled = pageIndex === 0;
-  byId('next').disabled = pageIndex === book.pages.length - 1;
+  byId('page-total').textContent = book.pages.length;
   byId('body').value = page().text;
+  if (!byId('page-list').hidden) renderPageList();
 }
 function appendSheet(index) {
   const frame = document.createElement('div');
@@ -240,7 +281,9 @@ function appendSheet(index) {
   number.textContent = 'ページ ' + (index + 1);
   const surface = document.createElement('div');
   surface.className = 'sheet-surface';
+  surface.style.touchAction = 'none';
   const paper = document.createElement('canvas');
+  paper.style.touchAction = 'none';
   paper.width = 960;
   paper.height = 1200;
   paper.setAttribute('aria-label', '手書きページ ' + (index + 1));
@@ -383,6 +426,7 @@ function renderAudio() {
 }
 function renderBook() {
   setPalette(false);
+  setPageList(false);
   syncEditorActions();
   setSidebar(false);
   byId('welcome').hidden = true;
@@ -390,12 +434,15 @@ function renderBook() {
   byId('title').textContent = book.name;
   byId('transcript').value = book.transcript;
   byId('summary').value = book.summary;
-  byId('sheets').replaceChildren();
-  sheets.length = 0;
-  book.pages.forEach((_, index) => appendSheet(index));
+  rebuildSheets();
   renderPage();
   renderAudio();
   window.scrollTo(0, 0);
+}
+function rebuildSheets() {
+  byId('sheets').replaceChildren();
+  sheets.length = 0;
+  book.pages.forEach((_, index) => appendSheet(index));
 }
 function discardStroke() {
   if (visibleEraser) visibleEraser.hidden = true;
@@ -403,7 +450,7 @@ function discardStroke() {
   const paper = activePaper;
   pointer = stroke = undefined;
   activePaper = undefined;
-  if (activePointer !== undefined && paper.hasPointerCapture(activePointer)) paper.releasePointerCapture(activePointer);
+  if (typeof activePointer === 'number' && paper.hasPointerCapture(activePointer)) paper.releasePointerCapture(activePointer);
 }
 function showEraser(event, bounds, paper, eraserRing) {
   if (event.pointerType !== 'pen' || inkTool !== 'eraser') return;
@@ -432,7 +479,9 @@ paper.onpointerdown = event => {
   renderPage();
   pointer = event.pointerId;
   activePaper = paper;
-  paper.setPointerCapture(pointer);
+  if (typeof pointer === 'number') {
+    try { paper.setPointerCapture(pointer); } catch { /* Keep drawing within the canvas. */ }
+  }
   const position = point(event, paper.getBoundingClientRect());
   const erasing = inkTool === 'eraser';
   stroke = { color: erasing ? '#000000' : byId('color').value,
@@ -464,6 +513,21 @@ paper.onpointerup = event => {
 paper.onpointercancel = paper.onlostpointercapture = event => {
   if (event.pointerId === pointer && activePaper === paper) { discardStroke(); redraw(index); }
 };
+// Some iPad styluses identify themselves through Touch.touchType rather than Pointer Events.
+for (const [phase, handler] of [
+  ['start', 'onpointerdown'], ['move', 'onpointermove'],
+  ['end', 'onpointerup'], ['cancel', 'onpointercancel']
+]) {
+  paper.addEventListener('touch' + phase, event => {
+    const touch = Array.from(event.changedTouches).find(item => item.touchType === 'stylus');
+    if (!touch) return;
+    const id = 'stylus-' + touch.identifier;
+    if (phase === 'start' ? pointer !== undefined : pointer !== id) return;
+    event.preventDefault();
+    paper[handler]({pointerId:id, pointerType:'pen', button:0,
+      clientX:touch.clientX, clientY:touch.clientY, preventDefault() {}});
+  }, {passive:false});
+}
 }
 byId('create').onsubmit = event => {
   event.preventDefault();
@@ -486,15 +550,17 @@ function goToPage(index) {
   renderPage();
   if (!byId('ink').hidden) sheets[index].frame.scrollIntoView({block:'start'});
 }
-byId('prev').onclick = () => goToPage(pageIndex - 1);
-byId('next').onclick = () => goToPage(pageIndex + 1);
 byId('add').onclick = () => {
+  if (!book) return;
   discardStroke();
   book.pages.push(makePage());
   const index = book.pages.length - 1;
   appendSheet(index);
+  setPageList(false);
+  if (byId('ink').hidden && byId('typed').hidden) showPanel('ink');
   goToPage(index);
   changed();
+  show('ページ ' + (index + 1) + ' を追加しました。');
 };
 let scrollPending = false;
 window.addEventListener('scroll', () => {
