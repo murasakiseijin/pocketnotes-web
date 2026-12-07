@@ -437,18 +437,46 @@ byId('add-box').onclick = () => {
   changed();
 };
 const inkColors = { normal: '#183d54', marker: '#ffdf35', double: '#c03754', wave: '#276da9' };
+const inkWidthKey = 'pocketnotes.ink-widths';
+const inkWidths = { normal: 3, marker: 3, double: 3, wave: 3, eraser: 32 };
+try {
+  const stored = JSON.parse(localStorage.getItem(inkWidthKey) ?? '{}');
+  for (const tool of Object.keys(inkWidths)) {
+    const width = stored?.[tool];
+    const [min, max] = tool === 'eraser' ? [4, 160] : [1, 12];
+    if (Number.isInteger(width) && width >= min && width <= max) inkWidths[tool] = width;
+  }
+} catch { /* Use defaults when browser storage is unavailable. */ }
+function rememberWidth(tool, value) {
+  inkWidths[tool] = Number(value);
+  try { localStorage.setItem(inkWidthKey, JSON.stringify(inkWidths)); }
+  catch { /* Keep the setting for the open session. */ }
+}
+function syncInkWidths() {
+  if (inkTool !== 'eraser') byId('width').value = inkWidths[inkTool];
+  byId('erase-size').value = inkWidths.eraser;
+  byId('erase-value').value = inkWidths.eraser;
+}
+syncInkWidths();
 const inkButtons = document.querySelectorAll('[data-ink-tool]');
 for (const control of inkButtons) control.onclick = () => {
   discardStroke();
   const tool = control.dataset.inkTool;
   if (tool !== inkTool && tool !== 'eraser') byId('color').value = inkColors[tool];
   inkTool = tool;
+  syncInkWidths();
   for (const button of inkButtons) button.setAttribute('aria-pressed', String(button === control));
   byId('ink-color').hidden = byId('ink-width').hidden = tool === 'eraser';
   byId('erase-width').hidden = tool !== 'eraser';
   redraw();
 };
-byId('erase-size').oninput = event => { byId('erase-value').value = event.target.value; };
+byId('width').oninput = event => {
+  if (inkTool !== 'eraser') rememberWidth(inkTool, event.target.value);
+};
+byId('erase-size').oninput = event => {
+  rememberWidth('eraser', event.target.value);
+  byId('erase-value').value = event.target.value;
+};
 function renderAudio() {
   const target = book;
   const list = byId('audio');
