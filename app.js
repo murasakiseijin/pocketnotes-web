@@ -9,8 +9,8 @@ const expandedFolders = new Set();
 let stroke, pointer, recorder, pending = false;
 let audioURLs = [];
 const makePage = () => ({ text: '', strokes: [] });
-let eraseMode = false, eraseStart;
-const inkUndo = new WeakMap();
+let inkTool = 'normal';
+const straightTools = new Set(['double', 'wave']);
 const newID = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const page = () => book.pages[pageIndex];
 
@@ -155,6 +155,7 @@ function draw(line) {
   if (!first) return;
   ctx.strokeStyle = ctx.fillStyle = line.color;
   ctx.save();
+  ctx.globalCompositeOperation = line.style === 'eraser' ? 'destination-out' : 'source-over';
   ctx.globalAlpha = line.style === 'marker' ? .32 : 1;
   ctx.lineWidth = line.style === 'marker' ? line.width * 5 : line.width;
   ctx.lineCap = ctx.lineJoin = 'round';
@@ -172,7 +173,7 @@ function draw(line) {
         const dx = end.x - previous.x, dy = end.y - previous.y;
         const length = Math.hypot(dx, dy);
         if (!length) continue;
-        const steps = Math.ceil(length / 3);
+        const steps = Math.min(1024, Math.ceil(length / 3));
         for (let step = 0; step <= steps; step++) {
           const portion = step / steps;
           const offset = side ? side * gap : gap * Math.sin((distance + portion * length) * Math.PI / 10);
@@ -277,17 +278,18 @@ byId('add-box').onclick = () => {
   changed();
 };
 const inkColors = { normal: '#183d54', marker: '#ffdf35', double: '#c03754', wave: '#276da9' };
-byId('ink-style').onchange = event => {
-  byId('color').value = inkColors[event.target.value];
-  if (eraseMode) byId('pen').click();
-};
-for (const mode of ['pen', 'eraser']) byId(mode).onclick = () => {
+const inkButtons = document.querySelectorAll('[data-ink-tool]');
+for (const control of inkButtons) control.onclick = () => {
   discardStroke();
-  eraseMode = mode === 'eraser';
-  byId('pen').setAttribute('aria-pressed', String(!eraseMode));
-  byId('eraser').setAttribute('aria-pressed', String(eraseMode));
+  const tool = control.dataset.inkTool;
+  if (tool !== inkTool && tool !== 'eraser') byId('color').value = inkColors[tool];
+  inkTool = tool;
+  for (const button of inkButtons) button.setAttribute('aria-pressed', String(button === control));
+  byId('ink-color').hidden = byId('ink-width').hidden = tool === 'eraser';
+  byId('erase-width').hidden = tool !== 'eraser';
   redraw();
 };
+byId('erase-size').oninput = event => { byId('erase-value').value = event.target.value; };
 function renderAudio() {
   const target = book;
   const list = byId('audio');
@@ -336,23 +338,9 @@ function renderBook() {
   renderAudio();
 }
 function discardStroke() {
-  if (eraseStart && book) page().strokes = eraseStart;
-  eraseStart = undefined;
   const activePointer = pointer;
   pointer = stroke = undefined;
   if (activePointer !== undefined && paper.hasPointerCapture(activePointer)) paper.releasePointerCapture(activePointer);
-}
-function eraseAt(position) {
-  page().strokes = page().strokes.filter(line => !line.points.some((end, index) => {
-    const start = line.points[index - 1] ?? end;
-    const dx = end.x - start.x, dy = end.y - start.y;
-    const length = dx * dx + dy * dy;
-    const along = length ? Math.max(0, Math.min(1,
-      ((position.x - start.x) * dx + (position.y - start.y) * dy) / length)) : 0;
-    const reach = line.style === 'marker' ? line.width * 2.5
-      : ['double', 'wave'].includes(line.style) ? Math.max(4, line.width) + line.width / 2 : line.width / 2;
-    return Math.hypot(position.x - start.x - along * dx, position.y - start.y - along * dy) <= 16 + reach;
-  }));
 }
 function point(event, bounds) {
   return { x: (event.clientX - bounds.left) * paper.width / bounds.width,
@@ -360,35 +348,33 @@ function point(event, bounds) {
 }
 paper.onpointerdown = event => {
   if (!book || event.pointerType !== 'pen' || event.button !== 0 || pointer !== undefined) return;
+  event.preventDefault();
   pointer = event.pointerId;
   paper.setPointerCapture(pointer);
   const position = point(event, paper.getBoundingClientRect());
-  if (eraseMode) {
-    eraseStart = page().strokes;
-    eraseAt(position);
-  } else stroke = { color: byId('color').value, width: Number(byId('width').value), style: byId('ink-style').value, points: [position] };
+  const erasing = inkTool === 'eraser';
+  stroke = { color: erasing ? '#000000' : byId('color').value,
+    width: Number(byId(erasing ? 'erase-size' : 'width').value), style: inkTool, points: [position] };
   redraw();
 };
 paper.onpointermove = event => {
   if (event.pointerId !== pointer) return;
   const bounds = paper.getBoundingClientRect();
-  const samples = event.getCoalescedEvents?.();
-  for (const sample of samples?.length ? samples : [event]) {
-    const position = point(sample, bounds);
-    if (eraseStart) eraseAt(position);
-    else stroke.points.push(position);
+  if (straightTools.has(stroke.style)) {
+    stroke.points[1] = point(event, bounds);
+  } else {
+    const samples = event.getCoalescedEvents?.();
+    for (const sample of samples?.length ? samples : [event]) stroke.points.push(point(sample, bounds));
   }
   redraw();
 };
 paper.onpointerup = event => {
   if (event.pointerId !== pointer) return;
-  if (eraseStart) {
-    if (eraseStart.length !== page().strokes.length) inkUndo.set(page(), eraseStart);
-    eraseStart = undefined;
-  } else {
-    inkUndo.delete(page());
-    page().strokes.push(stroke);
-  }
+  const end = point(event, paper.getBoundingClientRect());
+  const last = stroke.points.at(-1);
+  if (straightTools.has(stroke.style)) stroke.points[1] = end;
+  else if (end.x !== last.x || end.y !== last.y) stroke.points.push(end);
+  page().strokes.push(stroke);
   discardStroke(); redraw(); changed();
 };
 paper.onpointercancel = paper.onlostpointercapture = event => {
@@ -414,11 +400,7 @@ byId('next').onclick = () => { discardStroke(); pageIndex++; renderPage(); };
 byId('add').onclick = () => { discardStroke(); book.pages.push(makePage()); pageIndex = book.pages.length - 1; renderPage(); changed(); };
 byId('undo').onclick = () => {
   discardStroke();
-  const previous = inkUndo.get(page());
-  if (previous) {
-    page().strokes = previous;
-    inkUndo.delete(page());
-  } else page().strokes.pop();
+  page().strokes.pop();
   redraw();
   changed();
 };
@@ -515,8 +497,9 @@ function restore(data) {
         typeof item.transcript !== 'string' || typeof item.summary !== 'string') throw new Error('ページの形式が不正です。');
     const pages = item.pages.map(({ text, strokes, boxes = [] }) => {
       if (typeof text !== 'string' || !Array.isArray(strokes) || strokes.some(line =>
-        !line || !/^#[\da-f]{6}$/i.test(line.color) || !Number.isFinite(line.width) || line.width < 1 || line.width > 12 ||
-        (line.style !== undefined && !Object.hasOwn(inkColors, line.style)) ||
+        !line || !/^#[\da-f]{6}$/i.test(line.color) || !Number.isFinite(line.width) || line.width < 1 ||
+        line.width > (line.style === 'eraser' ? 160 : 12) ||
+        (line.style !== undefined && line.style !== 'eraser' && !Object.hasOwn(inkColors, line.style)) ||
         !Array.isArray(line.points) || line.points.some(p => !Number.isFinite(p?.x) || !Number.isFinite(p?.y)))) throw new Error('筆跡の形式が不正です。');
       if (!Array.isArray(boxes) || boxes.some(box => typeof box?.text !== 'string' ||
         !Number.isFinite(box.x) || box.x < 0 || box.x > 60 ||

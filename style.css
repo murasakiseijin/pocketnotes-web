@@ -63,3 +63,11 @@ main:has(#library[hidden]) #sheet { max-width: 1100px; }
 .text-box textarea { flex: 1; min-height: 0; resize: none; margin: 0; border: 0; padding: 2px 4px; border-radius: 0; background: transparent; }
 #ink-style { font: inherit; }
 #audio button { margin-inline-start: .5rem; }
+#ink { padding-inline: clamp(16px, 3vw, 32px); }
+#sheet #paper { touch-action: none; }
+.ink-palette { justify-content: center; }
+.ink-palette button { display: grid; justify-items: center; gap: .2rem; min-width: 62px; font-size: .75rem; }
+.ink-palette [data-ink-tool="marker"]:not([aria-pressed="true"]) svg { color: #9b6900; }
+.ink-palette [data-ink-tool="double"]:not([aria-pressed="true"]) svg { color: #c03754; }
+.ink-palette [data-ink-tool="wave"]:not([aria-pressed="true"]) svg { color: #276da9; }
+#erase-width { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
