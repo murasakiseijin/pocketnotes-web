@@ -23,7 +23,7 @@ button[aria-pressed=true] { background: #263b5c; color: white; border-color: #26
 #ink { background: #e6ebf3; padding: .65rem clamp(.4rem, 3vw, 2rem) 1rem; border-radius: 10px; }
 .ink-tools { justify-content: center; }
 canvas { margin: .75rem auto 0; box-shadow: 0 4px 18px #263b5c21; }
-#typed, #sound, #digest { max-width: 54rem; margin: 1rem auto; }
+#sound, #digest { max-width: 54rem; margin: 1rem auto; }
 main { display: grid; grid-template-columns: minmax(220px, 290px) minmax(0, 1fr); align-items: start; }
 #library { position: sticky; top: .75rem; max-height: calc(100vh - 1.5rem); overflow: auto; }
 #items, #items ul { display: block; padding: 0; margin: 0; }

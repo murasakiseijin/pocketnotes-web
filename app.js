@@ -55,7 +55,7 @@ function renderPageList() {
     const label = 'ページ ' + (index + 1);
     const jump = button(label, () => {
       setPageList(false);
-      if (byId('ink').hidden && byId('typed').hidden) showPanel('ink');
+      if (byId('ink').hidden) showPanel('ink');
       goToPage(index);
       byId('page-list-toggle').focus({preventScroll:true});
     });
@@ -327,7 +327,6 @@ function paintStroke(index) {
 function renderPage() {
   byId('page').textContent = (pageIndex + 1) + ' / ' + book.pages.length;
   byId('page-total').textContent = book.pages.length;
-  byId('body').value = page().text;
   if (!byId('page-list').hidden) {
     for (const control of byId('page-items').querySelectorAll('[data-page-index]')) {
       if (Number(control.dataset.pageIndex) === pageIndex) control.setAttribute('aria-current', 'page');
@@ -357,6 +356,19 @@ function appendSheet(index) {
   ring.setAttribute('aria-hidden', 'true');
   surface.append(paper, layer, ring);
   frame.append(number, surface);
+  const target = book.pages[index];
+  if (target.text) {
+    const previousText = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = '以前の文字入力';
+    const input = document.createElement('textarea');
+    input.rows = 5;
+    input.value = target.text;
+    input.setAttribute('aria-label', 'ページ ' + (index + 1) + ' の以前の文字入力');
+    input.oninput = () => { target.text = input.value; changed(); };
+    previousText.append(summary, input);
+    frame.append(previousText);
+  }
   byId('sheets').append(frame);
   sheets.push({frame, paper, layer});
   bindPaper(paper, ring, index);
@@ -694,7 +706,7 @@ byId('add').onclick = () => {
   const index = book.pages.length - 1;
   appendSheet(index);
   setPageList(false);
-  if (byId('ink').hidden && byId('typed').hidden) showPanel('ink');
+  if (byId('ink').hidden) showPanel('ink');
   goToPage(index);
   changed();
   show('ページ ' + (index + 1) + ' を追加しました。');
@@ -723,7 +735,6 @@ byId('undo').onclick = () => {
   redraw();
   changed();
 };
-byId('body').oninput = event => { page().text = event.target.value; changed(); };
 for (const key of ['transcript', 'summary']) byId(key).oninput = event => { book[key] = event.target.value; changed(); };
 byId('copy').onclick = async () => {
   if (!book.transcript.trim()) return show('文字起こしを入力してください。');
