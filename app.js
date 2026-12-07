@@ -1,17 +1,20 @@
 'use strict';
 const byId = id => document.getElementById(id);
 const show = message => { byId('status').textContent = message; };
-const paper = byId('paper');
-const ctx = paper.getContext('2d');
+const sheets = [];
 let db, entries = [], folder = null, book = null, pageIndex = 0;
 let trashOpen = false;
 const expandedFolders = new Set();
-let stroke, pointer, recorder, pending = false;
+let stroke, pointer, activePaper, recorder, pending = false;
 let audioURLs = [];
 const makePage = () => ({ text: '', strokes: [] });
 let inkTool = 'normal';
 const straightTools = new Set(['double', 'wave']);
-const eraserRing = byId('eraser-ring');
+let visibleEraser;
+document.addEventListener('selectstart', event => {
+  if (!byId('workspace').hidden && !byId('ink').hidden &&
+      !event.target.closest('input, textarea, [contenteditable="true"]')) event.preventDefault();
+});
 
 function setPalette(open) {
   byId('pen-palette').hidden = !open;
@@ -166,13 +169,13 @@ function showPanel(panel) {
     control.setAttribute('aria-pressed', String(selected));
     byId(control.dataset.panel).hidden = !selected;
   }
-  if (panel === 'ink' && book) redraw();
+  if (panel === 'ink' && book) sheets[pageIndex]?.frame.scrollIntoView({block:'nearest'});
   syncEditorActions();
 }
 for (const control of document.querySelectorAll('[data-panel]')) {
   control.onclick = () => showPanel(control.dataset.panel);
 }
-function draw(line) {
+function draw(ctx, line) {
   const [first, ...rest] = line.points;
   if (!first) return;
   ctx.strokeStyle = ctx.fillStyle = line.color;
@@ -216,22 +219,48 @@ function draw(line) {
   }
   ctx.restore();
 }
-function redraw() {
+function redraw(index = pageIndex) {
+  const { paper } = sheets[index];
+  const ctx = paper.getContext('2d');
   ctx.clearRect(0, 0, paper.width, paper.height);
-  for (const line of page().strokes) draw(line);
-  if (stroke) draw(stroke);
+  for (const line of book.pages[index].strokes) draw(ctx, line);
+  if (stroke && activePaper === paper) draw(ctx, stroke);
 }
 function renderPage() {
   byId('page').textContent = (pageIndex + 1) + ' / ' + book.pages.length;
   byId('prev').disabled = pageIndex === 0;
   byId('next').disabled = pageIndex === book.pages.length - 1;
   byId('body').value = page().text;
-  renderTextBoxes();
-  redraw();
 }
-function renderTextBoxes() {
-  const target = page();
-  const layer = byId('text-boxes');
+function appendSheet(index) {
+  const frame = document.createElement('div');
+  frame.className = 'sheet';
+  const number = document.createElement('div');
+  number.className = 'sheet-number';
+  number.textContent = 'ページ ' + (index + 1);
+  const surface = document.createElement('div');
+  surface.className = 'sheet-surface';
+  const paper = document.createElement('canvas');
+  paper.width = 960;
+  paper.height = 1200;
+  paper.setAttribute('aria-label', '手書きページ ' + (index + 1));
+  const layer = document.createElement('div');
+  layer.className = 'text-boxes';
+  const ring = document.createElement('div');
+  ring.className = 'eraser-ring';
+  ring.hidden = true;
+  ring.setAttribute('aria-hidden', 'true');
+  surface.append(paper, layer, ring);
+  frame.append(number, surface);
+  byId('sheets').append(frame);
+  sheets.push({frame, paper, layer});
+  bindPaper(paper, ring, index);
+  renderTextBoxes(index);
+  redraw(index);
+}
+function renderTextBoxes(index = pageIndex) {
+  const target = book.pages[index];
+  const {layer} = sheets[index];
   layer.replaceChildren();
   for (const box of target.boxes ?? []) {
     const frame = document.createElement('div');
@@ -283,7 +312,7 @@ function renderTextBoxes() {
     const remove = button('削除', () => {
       if (!confirm('この文字枠を削除しますか？')) return;
       target.boxes = target.boxes.filter(item => item !== box);
-      renderTextBoxes();
+      renderTextBoxes(index);
       changed();
     });
     const tools = document.createElement('div');
@@ -299,7 +328,7 @@ byId('add-box').onclick = () => {
   target.boxes ??= [];
   target.boxes.push({ x: 8, y: 8 + (target.boxes.length % 8) * 8, text: '' });
   renderTextBoxes();
-  byId('text-boxes').lastElementChild.querySelector('textarea').focus();
+  sheets[pageIndex].layer.lastElementChild.querySelector('textarea').focus();
   changed();
 };
 const inkColors = { normal: '#183d54', marker: '#ffdf35', double: '#c03754', wave: '#276da9' };
@@ -361,17 +390,25 @@ function renderBook() {
   byId('title').textContent = book.name;
   byId('transcript').value = book.transcript;
   byId('summary').value = book.summary;
+  byId('sheets').replaceChildren();
+  sheets.length = 0;
+  book.pages.forEach((_, index) => appendSheet(index));
   renderPage();
   renderAudio();
+  window.scrollTo(0, 0);
 }
 function discardStroke() {
-  eraserRing.hidden = true;
+  if (visibleEraser) visibleEraser.hidden = true;
   const activePointer = pointer;
+  const paper = activePaper;
   pointer = stroke = undefined;
+  activePaper = undefined;
   if (activePointer !== undefined && paper.hasPointerCapture(activePointer)) paper.releasePointerCapture(activePointer);
 }
-function showEraser(event, bounds) {
+function showEraser(event, bounds, paper, eraserRing) {
   if (event.pointerType !== 'pen' || inkTool !== 'eraser') return;
+  if (visibleEraser && visibleEraser !== eraserRing) visibleEraser.hidden = true;
+  visibleEraser = eraserRing;
   const x = (event.clientX - bounds.left) / bounds.width;
   const y = (event.clientY - bounds.top) / bounds.height;
   eraserRing.hidden = x < 0 || x > 1 || y < 0 || y > 1;
@@ -379,6 +416,7 @@ function showEraser(event, bounds) {
   eraserRing.style.top = y * 100 + '%';
   eraserRing.style.width = (stroke?.width ?? Number(byId('erase-size').value)) / paper.width * 100 + '%';
 }
+function bindPaper(paper, eraserRing, index) {
 paper.oncontextmenu = paper.onselectstart = event => event.preventDefault();
 paper.onpointerleave = () => { eraserRing.hidden = true; };
 function point(event, bounds) {
@@ -390,39 +428,43 @@ paper.onpointerdown = event => {
   event.preventDefault();
   setPalette(false);
   document.getSelection()?.removeAllRanges();
+  pageIndex = index;
+  renderPage();
   pointer = event.pointerId;
+  activePaper = paper;
   paper.setPointerCapture(pointer);
   const position = point(event, paper.getBoundingClientRect());
   const erasing = inkTool === 'eraser';
   stroke = { color: erasing ? '#000000' : byId('color').value,
     width: Number(byId(erasing ? 'erase-size' : 'width').value), style: inkTool, points: [position] };
-  showEraser(event, paper.getBoundingClientRect());
-  redraw();
+  showEraser(event, paper.getBoundingClientRect(), paper, eraserRing);
+  redraw(index);
 };
 paper.onpointermove = event => {
   const bounds = paper.getBoundingClientRect();
-  showEraser(event, bounds);
-  if (event.pointerId !== pointer) return;
+  showEraser(event, bounds, paper, eraserRing);
+  if (event.pointerId !== pointer || activePaper !== paper) return;
   if (straightTools.has(stroke.style)) {
     stroke.points[1] = point(event, bounds);
   } else {
     const samples = event.getCoalescedEvents?.();
     for (const sample of samples?.length ? samples : [event]) stroke.points.push(point(sample, bounds));
   }
-  redraw();
+  redraw(index);
 };
 paper.onpointerup = event => {
-  if (event.pointerId !== pointer) return;
+  if (event.pointerId !== pointer || activePaper !== paper) return;
   const end = point(event, paper.getBoundingClientRect());
   const last = stroke.points.at(-1);
   if (straightTools.has(stroke.style)) stroke.points[1] = end;
   else if (end.x !== last.x || end.y !== last.y) stroke.points.push(end);
-  page().strokes.push(stroke);
-  discardStroke(); redraw(); changed();
+  book.pages[index].strokes.push(stroke);
+  discardStroke(); redraw(index); changed();
 };
 paper.onpointercancel = paper.onlostpointercapture = event => {
-  if (event.pointerId === pointer) { discardStroke(); redraw(); }
+  if (event.pointerId === pointer && activePaper === paper) { discardStroke(); redraw(index); }
 };
+}
 byId('create').onsubmit = event => {
   event.preventDefault();
   if (!db || trashOpen) return;
@@ -438,9 +480,40 @@ byId('create').onsubmit = event => {
   renderLibrary();
   changed();
 };
-byId('prev').onclick = () => { discardStroke(); pageIndex--; renderPage(); };
-byId('next').onclick = () => { discardStroke(); pageIndex++; renderPage(); };
-byId('add').onclick = () => { discardStroke(); book.pages.push(makePage()); pageIndex = book.pages.length - 1; renderPage(); changed(); };
+function goToPage(index) {
+  discardStroke();
+  pageIndex = index;
+  renderPage();
+  if (!byId('ink').hidden) sheets[index].frame.scrollIntoView({block:'start'});
+}
+byId('prev').onclick = () => goToPage(pageIndex - 1);
+byId('next').onclick = () => goToPage(pageIndex + 1);
+byId('add').onclick = () => {
+  discardStroke();
+  book.pages.push(makePage());
+  const index = book.pages.length - 1;
+  appendSheet(index);
+  goToPage(index);
+  changed();
+};
+let scrollPending = false;
+window.addEventListener('scroll', () => {
+  if (scrollPending || !book || byId('ink').hidden) return;
+  scrollPending = true;
+  requestAnimationFrame(() => {
+    scrollPending = false;
+    if (!book || pointer !== undefined || byId('ink').hidden) return;
+    const midpoint = window.innerHeight / 2;
+    const index = sheets.findIndex(({frame}) => {
+      const rect = frame.getBoundingClientRect();
+      return rect.top <= midpoint && rect.bottom > midpoint;
+    });
+    if (index >= 0 && index !== pageIndex) {
+      pageIndex = index;
+      renderPage();
+    }
+  });
+}, {passive:true});
 byId('undo').onclick = () => {
   discardStroke();
   page().strokes.pop();
