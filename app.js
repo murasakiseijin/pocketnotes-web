@@ -9,6 +9,8 @@ const expandedFolders = new Set();
 let stroke, pointer, recorder, pending = false;
 let audioURLs = [];
 const makePage = () => ({ text: '', strokes: [] });
+let eraseMode = false, eraseStart;
+const inkUndo = new WeakMap();
 const newID = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const page = () => book.pages[pageIndex];
 
@@ -152,15 +154,44 @@ function draw(line) {
   const [first, ...rest] = line.points;
   if (!first) return;
   ctx.strokeStyle = ctx.fillStyle = line.color;
-  ctx.lineWidth = line.width;
+  ctx.save();
+  ctx.globalAlpha = line.style === 'marker' ? .32 : 1;
+  ctx.lineWidth = line.style === 'marker' ? line.width * 5 : line.width;
   ctx.lineCap = ctx.lineJoin = 'round';
   if (!rest.length) {
-    ctx.beginPath(); ctx.arc(first.x, first.y, line.width / 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(first.x, first.y, ctx.lineWidth / 2, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
     return;
   }
-  ctx.beginPath(); ctx.moveTo(first.x, first.y);
-  for (const point of rest) ctx.lineTo(point.x, point.y);
-  ctx.stroke();
+  if (line.style === 'double' || line.style === 'wave') {
+    const gap = Math.max(4, line.width);
+    for (const side of line.style === 'double' ? [-1, 1] : [0]) {
+      let distance = 0, previous = first, started = false;
+      ctx.beginPath();
+      for (const end of rest) {
+        const dx = end.x - previous.x, dy = end.y - previous.y;
+        const length = Math.hypot(dx, dy);
+        if (!length) continue;
+        const steps = Math.ceil(length / 3);
+        for (let step = 0; step <= steps; step++) {
+          const portion = step / steps;
+          const offset = side ? side * gap : gap * Math.sin((distance + portion * length) * Math.PI / 10);
+          const x = previous.x + dx * portion - dy / length * offset;
+          const y = previous.y + dy * portion + dx / length * offset;
+          if (started) ctx.lineTo(x, y);
+          else { ctx.moveTo(x, y); started = true; }
+        }
+        distance += length;
+        previous = end;
+      }
+      ctx.stroke();
+    }
+  } else {
+    ctx.beginPath(); ctx.moveTo(first.x, first.y);
+    for (const point of rest) ctx.lineTo(point.x, point.y);
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 function redraw() {
   ctx.clearRect(0, 0, paper.width, paper.height);
@@ -172,9 +203,93 @@ function renderPage() {
   byId('prev').disabled = pageIndex === 0;
   byId('next').disabled = pageIndex === book.pages.length - 1;
   byId('body').value = page().text;
+  renderTextBoxes();
   redraw();
 }
+function renderTextBoxes() {
+  const target = page();
+  const layer = byId('text-boxes');
+  layer.replaceChildren();
+  for (const box of target.boxes ?? []) {
+    const frame = document.createElement('div');
+    frame.className = 'text-box';
+    const input = document.createElement('textarea');
+    input.setAttribute('aria-label', '文字枠の本文');
+    input.value = box.text;
+    input.placeholder = '文字を入力';
+    input.oninput = () => { box.text = input.value; changed(); };
+    const move = button('移動', () => {});
+    move.setAttribute('aria-label', '文字枠を移動。ドラッグまたは矢印キー');
+    const position = () => {
+      frame.style.left = box.x + '%';
+      frame.style.top = box.y + '%';
+    };
+    const place = (x, y) => {
+      box.x = Math.max(0, Math.min(60, x));
+      box.y = Math.max(0, Math.min(88, y));
+      position();
+    };
+    let drag;
+    move.onpointerdown = event => {
+      if (event.button !== 0 || drag) return;
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, bx: box.x, by: box.y };
+      move.setPointerCapture(event.pointerId);
+    };
+    move.onpointermove = event => {
+      if (drag?.id !== event.pointerId) return;
+      const bounds = layer.getBoundingClientRect();
+      place(drag.bx + 100 * (event.clientX - drag.x) / bounds.width,
+        drag.by + 100 * (event.clientY - drag.y) / bounds.height);
+    };
+    move.onpointerup = move.onpointercancel = move.onlostpointercapture = event => {
+      if (drag?.id !== event.pointerId) return;
+      drag = undefined;
+      changed();
+    };
+    move.onkeydown = event => {
+      const offsets = { ArrowLeft: [-2, 0], ArrowRight: [2, 0], ArrowUp: [0, -2], ArrowDown: [0, 2] };
+      const offset = offsets[event.key];
+      if (!offset) return;
+      event.preventDefault();
+      place(box.x + offset[0], box.y + offset[1]);
+      changed();
+    };
+    const remove = button('削除', () => {
+      if (!confirm('この文字枠を削除しますか？')) return;
+      target.boxes = target.boxes.filter(item => item !== box);
+      renderTextBoxes();
+      changed();
+    });
+    const tools = document.createElement('div');
+    tools.className = 'box-tools';
+    tools.append(move, remove);
+    frame.append(tools, input);
+    position();
+    layer.append(frame);
+  }
+}
+byId('add-box').onclick = () => {
+  const target = page();
+  target.boxes ??= [];
+  target.boxes.push({ x: 8, y: 8 + (target.boxes.length % 8) * 8, text: '' });
+  renderTextBoxes();
+  byId('text-boxes').lastElementChild.querySelector('textarea').focus();
+  changed();
+};
+const inkColors = { normal: '#183d54', marker: '#ffdf35', double: '#c03754', wave: '#276da9' };
+byId('ink-style').onchange = event => {
+  byId('color').value = inkColors[event.target.value];
+  if (eraseMode) byId('pen').click();
+};
+for (const mode of ['pen', 'eraser']) byId(mode).onclick = () => {
+  discardStroke();
+  eraseMode = mode === 'eraser';
+  byId('pen').setAttribute('aria-pressed', String(!eraseMode));
+  byId('eraser').setAttribute('aria-pressed', String(eraseMode));
+  redraw();
+};
 function renderAudio() {
+  const target = book;
   const list = byId('audio');
   list.replaceChildren();
   audioURLs.forEach(url => URL.revokeObjectURL(url));
@@ -190,7 +305,23 @@ function renderAudio() {
     player.preload = 'none';
     link.download = 'recording-' + item.time + (item.blob.type.includes('mp4') ? '.m4a' : item.blob.type.includes('ogg') ? '.ogg' : '.webm');
     link.textContent = new Date(item.time).toLocaleString('ja-JP') + ' の録音を書き出す';
-    row.append(player, link);
+    const remove = button('録音を削除', async () => {
+      if (pending || recorder || !confirm('この録音を削除しますか？')) return;
+      const index = target.recordings.indexOf(item);
+      if (index < 0) return;
+      remove.disabled = true;
+      target.recordings.splice(index, 1);
+      try {
+        await save();
+        if (target === book) renderAudio();
+        show('録音を削除しました。');
+      } catch {
+        target.recordings.splice(index, 0, item);
+        if (target === book) renderAudio();
+        show('録音を削除できませんでした。');
+      }
+    });
+    row.append(player, link, remove);
     list.append(row);
   }
 }
@@ -205,34 +336,63 @@ function renderBook() {
   renderAudio();
 }
 function discardStroke() {
-  if (pointer !== undefined && paper.hasPointerCapture(pointer)) paper.releasePointerCapture(pointer);
+  if (eraseStart && book) page().strokes = eraseStart;
+  eraseStart = undefined;
+  const activePointer = pointer;
   pointer = stroke = undefined;
+  if (activePointer !== undefined && paper.hasPointerCapture(activePointer)) paper.releasePointerCapture(activePointer);
+}
+function eraseAt(position) {
+  page().strokes = page().strokes.filter(line => !line.points.some((end, index) => {
+    const start = line.points[index - 1] ?? end;
+    const dx = end.x - start.x, dy = end.y - start.y;
+    const length = dx * dx + dy * dy;
+    const along = length ? Math.max(0, Math.min(1,
+      ((position.x - start.x) * dx + (position.y - start.y) * dy) / length)) : 0;
+    const reach = line.style === 'marker' ? line.width * 2.5
+      : ['double', 'wave'].includes(line.style) ? Math.max(4, line.width) + line.width / 2 : line.width / 2;
+    return Math.hypot(position.x - start.x - along * dx, position.y - start.y - along * dy) <= 16 + reach;
+  }));
 }
 function point(event, bounds) {
   return { x: (event.clientX - bounds.left) * paper.width / bounds.width,
     y: (event.clientY - bounds.top) * paper.height / bounds.height };
 }
 paper.onpointerdown = event => {
-  if (!book || event.pointerType !== 'pen' || event.button !== 0 || stroke) return;
+  if (!book || event.pointerType !== 'pen' || event.button !== 0 || pointer !== undefined) return;
   pointer = event.pointerId;
   paper.setPointerCapture(pointer);
-  stroke = { color: byId('color').value, width: Number(byId('width').value), points: [point(event, paper.getBoundingClientRect())] };
+  const position = point(event, paper.getBoundingClientRect());
+  if (eraseMode) {
+    eraseStart = page().strokes;
+    eraseAt(position);
+  } else stroke = { color: byId('color').value, width: Number(byId('width').value), style: byId('ink-style').value, points: [position] };
   redraw();
 };
 paper.onpointermove = event => {
-  if (!stroke || event.pointerId !== pointer) return;
+  if (event.pointerId !== pointer) return;
   const bounds = paper.getBoundingClientRect();
   const samples = event.getCoalescedEvents?.();
-  for (const sample of samples?.length ? samples : [event]) stroke.points.push(point(sample, bounds));
+  for (const sample of samples?.length ? samples : [event]) {
+    const position = point(sample, bounds);
+    if (eraseStart) eraseAt(position);
+    else stroke.points.push(position);
+  }
   redraw();
 };
 paper.onpointerup = event => {
-  if (!stroke || event.pointerId !== pointer) return;
-  page().strokes.push(stroke);
+  if (event.pointerId !== pointer) return;
+  if (eraseStart) {
+    if (eraseStart.length !== page().strokes.length) inkUndo.set(page(), eraseStart);
+    eraseStart = undefined;
+  } else {
+    inkUndo.delete(page());
+    page().strokes.push(stroke);
+  }
   discardStroke(); redraw(); changed();
 };
 paper.onpointercancel = paper.onlostpointercapture = event => {
-  if (stroke && event.pointerId === pointer) { discardStroke(); redraw(); }
+  if (event.pointerId === pointer) { discardStroke(); redraw(); }
 };
 byId('create').onsubmit = event => {
   event.preventDefault();
@@ -252,7 +412,16 @@ byId('create').onsubmit = event => {
 byId('prev').onclick = () => { discardStroke(); pageIndex--; renderPage(); };
 byId('next').onclick = () => { discardStroke(); pageIndex++; renderPage(); };
 byId('add').onclick = () => { discardStroke(); book.pages.push(makePage()); pageIndex = book.pages.length - 1; renderPage(); changed(); };
-byId('undo').onclick = () => { discardStroke(); page().strokes.pop(); redraw(); changed(); };
+byId('undo').onclick = () => {
+  discardStroke();
+  const previous = inkUndo.get(page());
+  if (previous) {
+    page().strokes = previous;
+    inkUndo.delete(page());
+  } else page().strokes.pop();
+  redraw();
+  changed();
+};
 byId('body').oninput = event => { page().text = event.target.value; changed(); };
 for (const key of ['transcript', 'summary']) byId(key).oninput = event => { book[key] = event.target.value; changed(); };
 byId('copy').onclick = async () => {
@@ -344,11 +513,15 @@ function restore(data) {
     if (item.type === 'folder') return result;
     if (!Array.isArray(item.pages) || !item.pages.length || !Array.isArray(item.recordings) ||
         typeof item.transcript !== 'string' || typeof item.summary !== 'string') throw new Error('ページの形式が不正です。');
-    const pages = item.pages.map(({ text, strokes }) => {
+    const pages = item.pages.map(({ text, strokes, boxes = [] }) => {
       if (typeof text !== 'string' || !Array.isArray(strokes) || strokes.some(line =>
         !line || !/^#[\da-f]{6}$/i.test(line.color) || !Number.isFinite(line.width) || line.width < 1 || line.width > 12 ||
+        (line.style !== undefined && !Object.hasOwn(inkColors, line.style)) ||
         !Array.isArray(line.points) || line.points.some(p => !Number.isFinite(p?.x) || !Number.isFinite(p?.y)))) throw new Error('筆跡の形式が不正です。');
-      return { text, strokes };
+      if (!Array.isArray(boxes) || boxes.some(box => typeof box?.text !== 'string' ||
+        !Number.isFinite(box.x) || box.x < 0 || box.x > 60 ||
+        !Number.isFinite(box.y) || box.y < 0 || box.y > 88)) throw new Error('文字枠の形式が不正です。');
+      return { text, strokes, boxes };
     });
     const recordings = item.recordings.map(({ time, mime, data }) => {
       if (!Number.isFinite(time) || typeof mime !== 'string' || typeof data !== 'string') throw new Error('録音の形式が不正です。');

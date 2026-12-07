@@ -53,3 +53,13 @@ main { display: grid; grid-template-columns: minmax(220px, 290px) minmax(0, 1fr)
 #sidebar-toggle[aria-expanded=true] .sidebar-symbol::before { background: #f7cf7950; }
 main:has(#library[hidden]) { grid-template-columns: minmax(0, 1fr); max-width: none; }
 main:has(#library[hidden]) #paper { max-width: 1100px; }
+#sheet { position: relative; max-width: 760px; margin: .75rem auto 0; }
+main:has(#library[hidden]) #sheet { max-width: 1100px; }
+#sheet #paper { margin: 0; max-width: none; }
+#text-boxes { position: absolute; inset: 0; pointer-events: none; }
+.text-box { position: absolute; width: 40%; height: 12%; min-height: 48px; display: flex; flex-direction: column; pointer-events: auto; background: #fffffff0; border: 1px solid #7593b7; border-radius: 6px; }
+.box-tools { display: flex; justify-content: space-between; background: #e8eff8; }
+.box-tools button { min-height: 28px; padding: 2px 5px; font-size: .7rem; touch-action: none; }
+.text-box textarea { flex: 1; min-height: 0; resize: none; margin: 0; border: 0; padding: 2px 4px; border-radius: 0; background: transparent; }
+#ink-style { font: inherit; }
+#audio button { margin-inline-start: .5rem; }
