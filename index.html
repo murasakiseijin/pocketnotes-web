@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#153631"><link rel="manifest" href="./manifest.webmanifest"><link rel="stylesheet" href="./style.css?v=12">
+<meta name="theme-color" content="#153631"><link rel="manifest" href="./manifest.webmanifest"><link rel="stylesheet" href="./style.css?v=13">
 <title>マイノート</title>
 <header><div class="app-heading"><button id="sidebar-toggle" type="button" aria-label="フォルダ一覧を隠す" aria-controls="library" aria-expanded="true" title="フォルダ一覧を隠す"><span class="sidebar-symbol" aria-hidden="true"></span></button><h1>マイノート</h1></div><div class="header-actions"><button id="page-list-toggle" type="button" hidden aria-expanded="false" aria-controls="page-list" aria-label="ページ一覧">ページ一覧 <span id="page-total"></span></button><button id="palette-toggle" type="button" hidden aria-label="ペンパレット" aria-expanded="false" aria-controls="pen-palette"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 19l2-6L17 3l4 4-10 10z M7 13l4 4"/></svg></button><button id="add" type="button" hidden aria-label="ページ追加" title="ページ追加">＋</button><button id="stop" hidden disabled>⏹ 停止して保存</button> <details class="backup-menu"><summary aria-label="バックアップの操作">︙</summary><div><button id="export">バックアップ</button><button id="import">追加読込</button></div></details><input id="file" type="file" accept=".json" hidden></div><aside id="page-list" aria-label="ページ一覧" hidden><div class="section-head"><strong>ページ一覧</strong><button id="close-page-list" type="button">閉じる</button></div><ol id="page-items"></ol></aside></header>
 <p id="status" role="status"></p>
@@ -16,4 +16,4 @@
 <label>文字起こし<textarea id="transcript" rows="5"></textarea></label></div>
 <div id="digest" hidden><button id="copy">ChatGPT用の要約依頼文をコピー</button>
 <label>要約<textarea id="summary" rows="8"></textarea></label></div></section></main>
-<script src="./app.js?v=12" defer></script></html>
+<script src="./app.js?v=13" defer></script></html>

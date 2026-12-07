@@ -9,7 +9,8 @@ let stroke, pointer, activePaper, recorder, pending = false;
 let audioURLs = [];
 const makePage = () => ({ text: '', strokes: [] });
 let inkTool = 'normal';
-let strokeBase, paintRequest;
+let strokeBase, paintRequest, previewCanvas, eraseBuffer;
+let inkSaveTimer, inkSaveDeadline;
 const straightTools = new Set(['double', 'wave']);
 let visibleEraser;
 document.addEventListener('selectstart', event => {
@@ -127,8 +128,23 @@ function save() {
   });
 }
 function changed() {
+  clearTimeout(inkSaveTimer);
+  clearTimeout(inkSaveDeadline);
+  inkSaveTimer = inkSaveDeadline = undefined;
   save().catch(error => show('保存できませんでした。バックアップをお試しください。 ' + error.message));
 }
+function scheduleInkSave() {
+  clearTimeout(inkSaveTimer);
+  inkSaveTimer = setTimeout(changed, 220);
+  inkSaveDeadline ??= setTimeout(changed, 1200);
+}
+function flushInkSave() {
+  if (inkSaveTimer !== undefined) changed();
+}
+window.addEventListener('pagehide', flushInkSave);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) flushInkSave();
+});
 function button(label, action) {
   const element = document.createElement('button');
   element.textContent = label;
@@ -298,6 +314,15 @@ function redraw(index = pageIndex) {
   if (activePaper === paper && strokeBase) ctx.drawImage(strokeBase, 0, 0);
   else for (const line of book.pages[index].strokes) draw(ctx, line);
   if (stroke && activePaper === paper) draw(ctx, stroke);
+}
+function paintStroke(index) {
+  if (stroke.style === 'eraser') {
+    redraw(index);
+    return;
+  }
+  const ctx = previewCanvas.getContext('2d');
+  ctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+  draw(ctx, stroke);
 }
 function renderPage() {
   byId('page').textContent = (pageIndex + 1) + ' / ' + book.pages.length;
@@ -488,6 +513,7 @@ function discardStroke() {
   pointer = stroke = undefined;
   activePaper = undefined;
   strokeBase = undefined;
+  if (previewCanvas) previewCanvas.hidden = true;
   if (paintRequest !== undefined) cancelAnimationFrame(paintRequest);
   paintRequest = undefined;
   if (typeof activePointer === 'number' && paper.hasPointerCapture(activePointer)) paper.releasePointerCapture(activePointer);
@@ -515,25 +541,42 @@ paper.onpointerdown = event => {
   event.preventDefault();
   setPalette(false);
   document.getSelection()?.removeAllRanges();
-  pageIndex = index;
-  renderPage();
+  if (pageIndex !== index) {
+    pageIndex = index;
+    renderPage();
+  }
   pointer = event.pointerId;
   activePaper = paper;
-  strokeBase = document.createElement('canvas');
-  strokeBase.width = paper.width;
-  strokeBase.height = paper.height;
-  const base = strokeBase.getContext('2d');
-  if (base) base.drawImage(paper, 0, 0);
-  else strokeBase = undefined;
   if (typeof pointer === 'number') {
     try { paper.setPointerCapture(pointer); } catch { /* Keep drawing within the canvas. */ }
   }
   const position = point(event, paper.getBoundingClientRect());
   const erasing = inkTool === 'eraser';
+  if (erasing) {
+    eraseBuffer ??= document.createElement('canvas');
+    if (eraseBuffer.width !== paper.width) eraseBuffer.width = paper.width;
+    if (eraseBuffer.height !== paper.height) eraseBuffer.height = paper.height;
+    const base = eraseBuffer.getContext('2d');
+    if (base) {
+      base.clearRect(0, 0, paper.width, paper.height);
+      base.drawImage(paper, 0, 0);
+      strokeBase = eraseBuffer;
+    }
+  } else {
+    if (!previewCanvas) {
+      previewCanvas = document.createElement('canvas');
+      previewCanvas.className = 'stroke-preview';
+      previewCanvas.setAttribute('aria-hidden', 'true');
+    }
+    if (previewCanvas.width !== paper.width) previewCanvas.width = paper.width;
+    if (previewCanvas.height !== paper.height) previewCanvas.height = paper.height;
+    if (previewCanvas.parentElement !== paper.parentElement) paper.parentElement.append(previewCanvas);
+    previewCanvas.hidden = false;
+  }
   stroke = { color: erasing ? '#000000' : byId('color').value,
     width: Number(byId(erasing ? 'erase-size' : 'width').value), style: inkTool, points: [position] };
   showEraser(event, paper.getBoundingClientRect(), paper, eraserRing);
-  redraw(index);
+  paintStroke(index);
 };
 paper.onpointermove = event => {
   const bounds = paper.getBoundingClientRect();
@@ -547,14 +590,16 @@ paper.onpointermove = event => {
   }
   if (paintRequest === undefined) paintRequest = requestAnimationFrame(() => {
     paintRequest = undefined;
-    if (activePaper === paper) redraw(index);
+    if (activePaper === paper) paintStroke(index);
   });
 };
 function finishStroke() {
-  book.pages[index].strokes.push(stroke);
-  redraw(index);
+  const completed = stroke;
+  if (completed.style === 'eraser') redraw(index);
+  else draw(paper.getContext('2d'), completed);
   discardStroke();
-  changed();
+  book.pages[index].strokes.push(completed);
+  scheduleInkSave();
 }
 paper.onpointerup = event => {
   if (event.pointerId !== pointer || activePaper !== paper) return;
@@ -564,11 +609,15 @@ paper.onpointerup = event => {
   else if (end.x !== last.x || end.y !== last.y) stroke.points.push(end);
   finishStroke();
 };
-paper.onpointercancel = paper.onlostpointercapture = event => {
+paper.onpointercancel = event => {
   if (event.pointerId === pointer && activePaper === paper) {
     if (stroke.points.length > 1) finishStroke();
     else { discardStroke(); redraw(index); }
   }
+};
+paper.onlostpointercapture = event => {
+  // A late release from the previous stroke must not cancel a new capture.
+  if (!paper.hasPointerCapture(event.pointerId)) paper.onpointercancel(event);
 };
 // Some iPad styluses identify themselves through Touch.touchType rather than Pointer Events.
 for (const [phase, handler] of [
