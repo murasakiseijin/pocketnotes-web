@@ -11,6 +11,25 @@ let audioURLs = [];
 const makePage = () => ({ text: '', strokes: [] });
 let inkTool = 'normal';
 const straightTools = new Set(['double', 'wave']);
+const eraserRing = byId('eraser-ring');
+
+function setPalette(open) {
+  byId('pen-palette').hidden = !open;
+  byId('palette-toggle').setAttribute('aria-expanded', String(open));
+}
+byId('palette-toggle').onclick = () => setPalette(byId('pen-palette').hidden);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !byId('pen-palette').hidden) {
+    setPalette(false);
+    byId('palette-toggle').focus();
+  }
+});
+
+function syncEditorActions() {
+  byId('add').hidden = !book;
+  byId('palette-toggle').hidden = !book || byId('ink').hidden;
+  if (byId('palette-toggle').hidden) setPalette(false);
+}
 const newID = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const page = () => book.pages[pageIndex];
 
@@ -94,6 +113,7 @@ function renderLibrary() {
         book = null;
         byId('workspace').hidden = true;
         byId('welcome').hidden = false;
+        syncEditorActions();
       }
       changed();
       renderLibrary();
@@ -135,6 +155,7 @@ byId('back').onclick = () => {
   book = null;
   byId('workspace').hidden = true;
   byId('welcome').hidden = false;
+  syncEditorActions();
   setSidebar(true);
   renderLibrary();
 };
@@ -146,6 +167,7 @@ function showPanel(panel) {
     byId(control.dataset.panel).hidden = !selected;
   }
   if (panel === 'ink' && book) redraw();
+  syncEditorActions();
 }
 for (const control of document.querySelectorAll('[data-panel]')) {
   control.onclick = () => showPanel(control.dataset.panel);
@@ -218,6 +240,9 @@ function renderTextBoxes() {
     input.setAttribute('aria-label', '文字枠の本文');
     input.value = box.text;
     input.placeholder = '文字を入力';
+    input.onpointerdown = event => {
+      if (event.pointerType === 'pen' && document.activeElement !== input) event.preventDefault();
+    };
     input.oninput = () => { box.text = input.value; changed(); };
     const move = button('移動', () => {});
     move.setAttribute('aria-label', '文字枠を移動。ドラッグまたは矢印キー');
@@ -328,6 +353,8 @@ function renderAudio() {
   }
 }
 function renderBook() {
+  setPalette(false);
+  syncEditorActions();
   setSidebar(false);
   byId('welcome').hidden = true;
   byId('workspace').hidden = false;
@@ -338,10 +365,22 @@ function renderBook() {
   renderAudio();
 }
 function discardStroke() {
+  eraserRing.hidden = true;
   const activePointer = pointer;
   pointer = stroke = undefined;
   if (activePointer !== undefined && paper.hasPointerCapture(activePointer)) paper.releasePointerCapture(activePointer);
 }
+function showEraser(event, bounds) {
+  if (event.pointerType !== 'pen' || inkTool !== 'eraser') return;
+  const x = (event.clientX - bounds.left) / bounds.width;
+  const y = (event.clientY - bounds.top) / bounds.height;
+  eraserRing.hidden = x < 0 || x > 1 || y < 0 || y > 1;
+  eraserRing.style.left = x * 100 + '%';
+  eraserRing.style.top = y * 100 + '%';
+  eraserRing.style.width = (stroke?.width ?? Number(byId('erase-size').value)) / paper.width * 100 + '%';
+}
+paper.oncontextmenu = paper.onselectstart = event => event.preventDefault();
+paper.onpointerleave = () => { eraserRing.hidden = true; };
 function point(event, bounds) {
   return { x: (event.clientX - bounds.left) * paper.width / bounds.width,
     y: (event.clientY - bounds.top) * paper.height / bounds.height };
@@ -349,17 +388,21 @@ function point(event, bounds) {
 paper.onpointerdown = event => {
   if (!book || event.pointerType !== 'pen' || event.button !== 0 || pointer !== undefined) return;
   event.preventDefault();
+  setPalette(false);
+  document.getSelection()?.removeAllRanges();
   pointer = event.pointerId;
   paper.setPointerCapture(pointer);
   const position = point(event, paper.getBoundingClientRect());
   const erasing = inkTool === 'eraser';
   stroke = { color: erasing ? '#000000' : byId('color').value,
     width: Number(byId(erasing ? 'erase-size' : 'width').value), style: inkTool, points: [position] };
+  showEraser(event, paper.getBoundingClientRect());
   redraw();
 };
 paper.onpointermove = event => {
-  if (event.pointerId !== pointer) return;
   const bounds = paper.getBoundingClientRect();
+  showEraser(event, bounds);
+  if (event.pointerId !== pointer) return;
   if (straightTools.has(stroke.style)) {
     stroke.points[1] = point(event, bounds);
   } else {
