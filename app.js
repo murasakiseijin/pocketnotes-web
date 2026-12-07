@@ -9,6 +9,7 @@ let stroke, pointer, activePaper, recorder, pending = false;
 let audioURLs = [];
 const makePage = () => ({ text: '', strokes: [] });
 let inkTool = 'normal';
+let strokeBase, paintRequest;
 const straightTools = new Set(['double', 'wave']);
 let visibleEraser;
 document.addEventListener('selectstart', event => {
@@ -48,7 +49,7 @@ byId('close-page-list').onclick = () => {
 function renderPageList() {
   const list = byId('page-items');
   list.replaceChildren();
-  book.pages.forEach((_, index) => {
+  book.pages.forEach((target, index) => {
     const row = document.createElement('li');
     const label = 'ページ ' + (index + 1);
     const jump = button(label, () => {
@@ -57,6 +58,35 @@ function renderPageList() {
       goToPage(index);
       byId('page-list-toggle').focus({preventScroll:true});
     });
+    jump.className = 'page-preview-button';
+    const preview = document.createElement('span');
+    preview.className = 'page-preview';
+    preview.setAttribute('aria-hidden', 'true');
+    const thumbnail = document.createElement('canvas');
+    thumbnail.width = 192;
+    thumbnail.height = 240;
+    const previewContext = thumbnail.getContext('2d');
+    if (previewContext) {
+      previewContext.scale(thumbnail.width / 960, thumbnail.height / 1200);
+      for (const line of target.strokes) draw(previewContext, line);
+    }
+    preview.append(thumbnail);
+    for (const box of target.boxes ?? []) {
+      const text = document.createElement('span');
+      text.className = 'page-preview-text';
+      text.style.left = box.x + '%';
+      text.style.top = box.y + '%';
+      text.textContent = box.text;
+      preview.append(text);
+    }
+    if (target.text && !target.strokes.length && !target.boxes?.length) {
+      const text = document.createElement('span');
+      text.className = 'page-preview-body';
+      text.textContent = target.text;
+      preview.append(text);
+    }
+    jump.prepend(preview);
+    jump.dataset.pageIndex = index;
     if (index === pageIndex) jump.setAttribute('aria-current', 'page');
     const remove = button('削除', () => {
       if (book.pages.length <= 1 || !confirm(label + 'を削除しますか？ この操作は取り消せません。')) return;
@@ -65,6 +95,7 @@ function renderPageList() {
       const next = Math.min(pageIndex - (index < pageIndex ? 1 : 0), book.pages.length - 1);
       rebuildSheets();
       goToPage(next);
+      renderPageList();
       changed();
       show(label + 'を削除しました。');
     });
@@ -264,14 +295,20 @@ function redraw(index = pageIndex) {
   const { paper } = sheets[index];
   const ctx = paper.getContext('2d');
   ctx.clearRect(0, 0, paper.width, paper.height);
-  for (const line of book.pages[index].strokes) draw(ctx, line);
+  if (activePaper === paper && strokeBase) ctx.drawImage(strokeBase, 0, 0);
+  else for (const line of book.pages[index].strokes) draw(ctx, line);
   if (stroke && activePaper === paper) draw(ctx, stroke);
 }
 function renderPage() {
   byId('page').textContent = (pageIndex + 1) + ' / ' + book.pages.length;
   byId('page-total').textContent = book.pages.length;
   byId('body').value = page().text;
-  if (!byId('page-list').hidden) renderPageList();
+  if (!byId('page-list').hidden) {
+    for (const control of byId('page-items').querySelectorAll('[data-page-index]')) {
+      if (Number(control.dataset.pageIndex) === pageIndex) control.setAttribute('aria-current', 'page');
+      else control.removeAttribute('aria-current');
+    }
+  }
 }
 function appendSheet(index) {
   const frame = document.createElement('div');
@@ -450,6 +487,9 @@ function discardStroke() {
   const paper = activePaper;
   pointer = stroke = undefined;
   activePaper = undefined;
+  strokeBase = undefined;
+  if (paintRequest !== undefined) cancelAnimationFrame(paintRequest);
+  paintRequest = undefined;
   if (typeof activePointer === 'number' && paper.hasPointerCapture(activePointer)) paper.releasePointerCapture(activePointer);
 }
 function showEraser(event, bounds, paper, eraserRing) {
@@ -471,7 +511,7 @@ function point(event, bounds) {
     y: (event.clientY - bounds.top) * paper.height / bounds.height };
 }
 paper.onpointerdown = event => {
-  if (!book || event.pointerType !== 'pen' || event.button !== 0 || pointer !== undefined) return;
+  if (!book || event.pointerType !== 'pen' || ![-1, 0].includes(event.button) || pointer !== undefined) return;
   event.preventDefault();
   setPalette(false);
   document.getSelection()?.removeAllRanges();
@@ -479,6 +519,12 @@ paper.onpointerdown = event => {
   renderPage();
   pointer = event.pointerId;
   activePaper = paper;
+  strokeBase = document.createElement('canvas');
+  strokeBase.width = paper.width;
+  strokeBase.height = paper.height;
+  const base = strokeBase.getContext('2d');
+  if (base) base.drawImage(paper, 0, 0);
+  else strokeBase = undefined;
   if (typeof pointer === 'number') {
     try { paper.setPointerCapture(pointer); } catch { /* Keep drawing within the canvas. */ }
   }
@@ -499,19 +545,30 @@ paper.onpointermove = event => {
     const samples = event.getCoalescedEvents?.();
     for (const sample of samples?.length ? samples : [event]) stroke.points.push(point(sample, bounds));
   }
-  redraw(index);
+  if (paintRequest === undefined) paintRequest = requestAnimationFrame(() => {
+    paintRequest = undefined;
+    if (activePaper === paper) redraw(index);
+  });
 };
+function finishStroke() {
+  book.pages[index].strokes.push(stroke);
+  redraw(index);
+  discardStroke();
+  changed();
+}
 paper.onpointerup = event => {
   if (event.pointerId !== pointer || activePaper !== paper) return;
   const end = point(event, paper.getBoundingClientRect());
   const last = stroke.points.at(-1);
   if (straightTools.has(stroke.style)) stroke.points[1] = end;
   else if (end.x !== last.x || end.y !== last.y) stroke.points.push(end);
-  book.pages[index].strokes.push(stroke);
-  discardStroke(); redraw(index); changed();
+  finishStroke();
 };
 paper.onpointercancel = paper.onlostpointercapture = event => {
-  if (event.pointerId === pointer && activePaper === paper) { discardStroke(); redraw(index); }
+  if (event.pointerId === pointer && activePaper === paper) {
+    if (stroke.points.length > 1) finishStroke();
+    else { discardStroke(); redraw(index); }
+  }
 };
 // Some iPad styluses identify themselves through Touch.touchType rather than Pointer Events.
 for (const [phase, handler] of [
@@ -519,11 +576,14 @@ for (const [phase, handler] of [
   ['end', 'onpointerup'], ['cancel', 'onpointercancel']
 ]) {
   paper.addEventListener('touch' + phase, event => {
-    const touch = Array.from(event.changedTouches).find(item => item.touchType === 'stylus');
+    const touches = Array.from(event.changedTouches);
+    const touch = touches.find(item => item.touchType === 'stylus')
+      ?? (byId('compat-ink').checked && (phase !== 'start' || event.touches.length === 1)
+        ? touches.find(item => phase === 'start' || pointer === 'stylus-' + item.identifier) : undefined);
     if (!touch) return;
+    if (event.cancelable) event.preventDefault();
     const id = 'stylus-' + touch.identifier;
     if (phase === 'start' ? pointer !== undefined : pointer !== id) return;
-    event.preventDefault();
     paper[handler]({pointerId:id, pointerType:'pen', button:0,
       clientX:touch.clientX, clientY:touch.clientY, preventDefault() {}});
   }, {passive:false});
